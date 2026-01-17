@@ -1,0 +1,39 @@
+#!/bin/bash
+# List all deployed models in MLServer
+
+set -e
+
+echo "================================================"
+echo "MLServer Deployed Models"
+echo "================================================"
+echo ""
+
+# Query MLServer repository
+curl -s http://localhost:{{ mlserver_http_port }}/v2/models | python3 -m json.tool || {
+    echo "Error: Could not connect to MLServer"
+    exit 1
+}
+
+echo ""
+echo "================================================"
+echo "Model Status"
+echo "================================================"
+echo ""
+
+# List all models in the models directory
+for model_dir in {{ mlserver_home }}/models/*/; do
+    if [ -d "$model_dir" ]; then
+        model_name=$(basename "$model_dir")
+        echo "Model: $model_name"
+        echo "  Directory: $model_dir"
+        
+        # Check if model is ready
+        if curl -s http://localhost:{{ mlserver_http_port }}/v2/models/${model_name}/ready | grep -q "true"; then
+            echo "  Status: ✓ Ready"
+        else
+            echo "  Status: ✗ Not Ready"
+        fi
+        
+        echo ""
+    fi
+done

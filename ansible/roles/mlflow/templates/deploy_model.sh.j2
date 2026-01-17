@@ -1,0 +1,22 @@
+#!/bin/bash
+# Script to deploy a model to the serving endpoint
+# Usage: ./deploy_model.sh models:/my-model/production
+
+set -e
+
+if [ -z "$1" ]; then
+    echo "Usage: $0 <model-uri>"
+    echo "Example: $0 models:/my-model/production"
+    exit 1
+fi
+
+MODEL_URI=$1
+
+echo "Deploying model: $MODEL_URI"
+echo "$MODEL_URI" > {{ mlflow_home }}/models/current_model.txt
+
+echo "Restarting MLflow serving service..."
+systemctl restart mlflow-serving
+
+echo "Model deployed successfully!"
+echo "Test with: curl -X POST http://localhost:{{ mlflow_serving_port }}/invocations -H 'Content-Type: application/json' -d '{\"dataframe_records\": [{\"feature1\": 1}]}'"

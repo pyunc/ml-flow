@@ -1,0 +1,179 @@
+---
+- name: Install Nginx
+  apt:
+    name: nginx
+    state: present
+
+- name: Install apache2-utils for htpasswd
+  apt:
+    name: apache2-utils
+    state: present
+
+- name: Create htpasswd file for basic auth
+  shell: |
+    htpasswd -cb /etc/nginx/.htpasswd {{ mlflow_user }} {{ mlflow_password }}
+  args:
+    creates: /etc/nginx/.htpasswd
+
+- name: Remove default Nginx site
+  file:
+    path: /etc/nginx/sites-enabled/default
+    state: absent
+
+- name: Remove any existing MLflow Nginx config (cleanup before SSL setup)
+  file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - /etc/nginx/sites-enabled/mlflow
+    - /etc/nginx/sites-enabled/mlflow-temp
+  when: domain_name != ''
+
+- name: Ensure Nginx is running with clean config
+  systemd:
+    name: nginx
+    enabled: yes
+    state: started
+  when: domain_name != ''
+
+- name: Reload Nginx after cleanup
+  systemd:
+    name: nginx
+    state: reloaded
+  when: domain_name != ''
+  ignore_errors: true
+
+- name: Install Certbot for Let's Encrypt (before Nginx config)
+  apt:
+    name:
+      - certbot
+      - python3-certbot-nginx
+    state: present
+  when: domain_name != ''
+
+- name: Create webroot directory for Let's Encrypt
+  file:
+    path: /var/www/html
+    state: directory
+    mode: '0755'
+
+- name: Create temporary HTTP-only Nginx config for domain
+  copy:
+    content: |
+      server {
+          listen 80;
+          server_name {{ domain_name }};
+          
+          location /.well-known/acme-challenge/ {
+              root /var/www/html;
+          }
+          
+          location /health {
+              return 200 "healthy\n";
+              add_header Content-Type text/plain;
+          }
+          
+          location / {
+              return 200 "MLflow SSL setup in progress...\n";
+              add_header Content-Type text/plain;
+          }
+      }
+    dest: /etc/nginx/sites-available/mlflow-temp
+    mode: '0644'
+  when: domain_name != ''
+
+- name: Enable temporary Nginx config
+  file:
+    src: /etc/nginx/sites-available/mlflow-temp
+    dest: /etc/nginx/sites-enabled/mlflow-temp
+    state: link
+  when: domain_name != ''
+
+- name: Test temporary Nginx configuration
+  command: nginx -t
+  changed_when: false
+  when: domain_name != ''
+
+- name: Ensure Nginx is started
+  systemd:
+    name: nginx
+    enabled: yes
+    state: started
+  when: domain_name != ''
+
+- name: Reload Nginx with temporary config
+  systemd:
+    name: nginx
+    state: reloaded
+  when: domain_name != ''
+
+- name: Obtain SSL certificate with Let's Encrypt
+  command: >
+    certbot certonly --webroot -w /var/www/html
+    -d {{ domain_name }}
+    --email admin@{{ domain_name }}
+    --agree-tos --non-interactive
+  args:
+    creates: /etc/letsencrypt/live/{{ domain_name }}/fullchain.pem
+  when: domain_name != ''
+  register: certbot_result
+  ignore_errors: true
+
+- name: Display SSL certificate result
+  debug:
+    var: certbot_result
+  when: domain_name != ''
+
+- name: Remove temporary Nginx config
+  file:
+    path: /etc/nginx/sites-enabled/mlflow-temp
+    state: absent
+  when: domain_name != ''
+
+- name: Check if SSL certificates exist
+  stat:
+    path: /etc/letsencrypt/live/{{ domain_name }}/fullchain.pem
+  register: ssl_cert_exists
+  when: domain_name != ''
+
+- name: Set SSL availability fact
+  set_fact:
+    ssl_available: "{{ domain_name != '' and ssl_cert_exists.stat.exists | default(false) }}"
+
+- name: Configure Nginx for MLflow (with SSL if available)
+  template:
+    src: mlflow-nginx.conf.j2
+    dest: /etc/nginx/sites-available/mlflow
+    mode: '0644'
+  notify: restart nginx
+
+- name: Enable MLflow site
+  file:
+    src: /etc/nginx/sites-available/mlflow
+    dest: /etc/nginx/sites-enabled/mlflow
+    state: link
+  notify: restart nginx
+
+- name: Test Nginx configuration
+  command: nginx -t
+  changed_when: false
+  register: nginx_test
+
+- name: Display Nginx test result
+  debug:
+    var: nginx_test.stderr_lines
+
+- name: Start and enable Nginx
+  systemd:
+    name: nginx
+    enabled: yes
+    state: started
+
+- name: Set up SSL certificate auto-renewal
+  cron:
+    name: "Renew Let's Encrypt certificates"
+    minute: "0"
+    hour: "0,12"
+    job: "/usr/bin/certbot renew --quiet && systemctl reload nginx"
+  when: ssl_available | default(false)
+

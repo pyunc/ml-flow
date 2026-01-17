@@ -1,0 +1,26 @@
+---
+- name: Deploy MLflow Server with Tracking and Serving
+  hosts: mlflow_servers
+  become: yes
+  
+  vars:
+    mlflow_home: /opt/mlflow
+    mlflow_venv: "{{ mlflow_home }}/venv"
+    mlflow_tracking_port: 5000
+    mlflow_serving_port: 5001
+    
+  roles:
+    - mlflow
+    - nginx
+    
+  tasks:
+    - name: Display MLflow server information
+      debug:
+        msg: |
+          MLflow server deployed successfully!
+          Access URL: http://{{ ansible_host }}
+          {% if domain_name != '' %}
+          Domain: {{ domain_name }}
+          {% endif %}
+          Tracking Port: {{ mlflow_tracking_port }}
+          Serving Port: {{ mlflow_serving_port }}

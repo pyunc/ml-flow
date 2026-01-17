@@ -1,0 +1,83 @@
+#!/bin/bash
+# Deploy MLflow model to MLServer
+# Usage: ./deploy_model.sh <model-uri> <model-name>
+
+set -e
+
+if [ $# -lt 2 ]; then
+    echo "Usage: $0 <model-uri> <model-name>"
+    echo ""
+    echo "Examples:"
+    echo "  $0 models:/iris-classifier/production iris-classifier"
+    echo "  $0 runs:/abc123/model my-model"
+    echo "  $0 s3://bucket/path/to/model my-model"
+    exit 1
+fi
+
+MODEL_URI=$1
+MODEL_NAME=$2
+MODEL_DIR="{{ mlserver_home }}/models/${MODEL_NAME}"
+
+echo "================================================"
+echo "Deploying MLflow model to MLServer"
+echo "================================================"
+echo "Model URI:  $MODEL_URI"
+echo "Model Name: $MODEL_NAME"
+echo "Model Dir:  $MODEL_DIR"
+echo ""
+
+# Source environment variables
+source {{ mlserver_home }}/config/mlserver.env
+
+# Create model directory
+mkdir -p "$MODEL_DIR"
+
+# Create model-settings.json for MLServer
+cat > "$MODEL_DIR/model-settings.json" <<EOF
+{
+  "name": "${MODEL_NAME}",
+  "implementation": "mlserver_mlflow.MLflowRuntime",
+  "parameters": {
+    "uri": "${MODEL_URI}",
+    "version": "v1"
+  }
+}
+EOF
+
+echo "✓ Created model configuration"
+
+# Reload models in MLServer (no restart needed!)
+echo "Reloading MLServer models..."
+curl -X POST http://localhost:{{ mlserver_http_port }}/v2/repository/models/${MODEL_NAME}/load || {
+    echo "⚠ Load endpoint not available, restarting MLServer..."
+    systemctl restart mlserver
+    sleep 5
+}
+
+# Wait for model to be ready
+echo "Waiting for model to be ready..."
+for i in {1..30}; do
+    if curl -s http://localhost:{{ mlserver_http_port }}/v2/models/${MODEL_NAME}/ready | grep -q "true"; then
+        echo "✓ Model is ready!"
+        break
+    fi
+    echo "  Waiting... ($i/30)"
+    sleep 2
+done
+
+# Test model endpoint
+echo ""
+echo "================================================"
+echo "Model deployed successfully!"
+echo "================================================"
+echo ""
+echo "Model endpoints:"
+echo "  V2 Inference: http://$(hostname -I | awk '{print $1}')/v2/models/${MODEL_NAME}/infer"
+echo "  Model Ready:  http://$(hostname -I | awk '{print $1}')/v2/models/${MODEL_NAME}/ready"
+echo "  Model Metadata: http://$(hostname -I | awk '{print $1}')/v2/models/${MODEL_NAME}"
+echo ""
+echo "Test with curl:"
+echo "  curl -X POST http://$(hostname -I | awk '{print $1}')/v2/models/${MODEL_NAME}/infer \\"
+echo "    -H 'Content-Type: application/json' \\"
+echo "    -d '{\"inputs\": [{\"name\": \"input\", \"shape\": [1, 4], \"datatype\": \"FP32\", \"data\": [[5.1, 3.5, 1.4, 0.2]]}]}'"
+echo ""

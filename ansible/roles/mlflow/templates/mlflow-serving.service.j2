@@ -1,0 +1,17 @@
+[Unit]
+Description=MLflow Model Serving Server
+After=network.target mlflow-tracking.service
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory={{ mlflow_home }}
+EnvironmentFile={{ mlflow_home }}/config/mlflow.env
+Environment="MLFLOW_TRACKING_URI=http://127.0.0.1:{{ mlflow_tracking_port }}"
+# This will be updated when a model is deployed
+ExecStart=/bin/bash -c 'if [ -f {{ mlflow_home }}/models/current_model.txt ]; then MODEL=$(cat {{ mlflow_home }}/models/current_model.txt); {{ mlflow_venv }}/bin/mlflow models serve -m $MODEL -h 0.0.0.0 -p {{ mlflow_serving_port }} --no-conda; else echo "No model deployed yet" && sleep infinity; fi'
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

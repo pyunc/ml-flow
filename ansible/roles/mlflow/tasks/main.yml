@@ -1,0 +1,236 @@
+---
+- name: Update apt cache
+  apt:
+    update_cache: yes
+    cache_valid_time: 3600
+
+- name: Install system dependencies
+  apt:
+    name:
+      - python3
+      - python3-pip
+      - python3-venv
+      - python3-dev
+      - build-essential
+      - libpq-dev
+      - postgresql-client
+      - git
+      - htop
+      - curl
+    state: present
+
+- name: Create MLflow directory
+  file:
+    path: "{{ mlflow_home }}"
+    state: directory
+    mode: '0755'
+
+- name: Create Python virtual environment
+  command: python3 -m venv {{ mlflow_venv }}
+  args:
+    creates: "{{ mlflow_venv }}/bin/activate"
+
+- name: Upgrade pip in virtual environment
+  pip:
+    name: pip
+    state: latest
+    virtualenv: "{{ mlflow_venv }}"
+
+- name: Install MLflow and dependencies
+  pip:
+    name:
+      - mlflow[extras]
+      - psycopg2-binary
+      - boto3
+      - scikit-learn
+      - pandas
+      - numpy
+      - gunicorn
+    virtualenv: "{{ mlflow_venv }}"
+    state: present
+
+- name: Verify MLflow installation
+  command: "{{ mlflow_venv }}/bin/mlflow --version"
+  register: mlflow_version
+  changed_when: false
+
+- name: Display MLflow version
+  debug:
+    var: mlflow_version.stdout
+
+- name: Create MLflow configuration directory
+  file:
+    path: "{{ mlflow_home }}/config"
+    state: directory
+    mode: '0755'
+
+- name: Create environment file for MLflow
+  template:
+    src: mlflow.env.j2
+    dest: "{{ mlflow_home }}/config/mlflow.env"
+    mode: '0600'
+
+- name: Wait for PostgreSQL client to be available
+  command: which psql
+  register: psql_check
+  changed_when: false
+  failed_when: false
+
+- name: Test database connectivity (private host)
+  shell: |
+    timeout 5 psql -h {{ db_host }} -p {{ db_port }} -U {{ db_admin_user }} -d {{ db_name }} -c '\conninfo'
+  environment:
+    PGPASSWORD: "{{ db_admin_password }}"
+  ignore_errors: true
+  register: db_test_private
+  changed_when: false
+  when: psql_check.rc == 0
+
+- name: Test database connectivity (public host - fallback)
+  shell: |
+    timeout 5 psql -h {{ db_host | replace('private-', '') }} -p {{ db_port }} -U {{ db_admin_user }} -d {{ db_name }} -c '\conninfo'
+  environment:
+    PGPASSWORD: "{{ db_admin_password }}"
+  ignore_errors: true
+  register: db_test_public
+  changed_when: false
+  when: psql_check.rc == 0 and (db_test_private is defined and db_test_private.rc != 0)
+
+- name: Determine which database host to use
+  set_fact:
+    actual_db_host: "{{ db_host if (db_test_private is defined and db_test_private.rc == 0) else (db_host | replace('private-', '')) }}"
+    db_connection_works: "{{ (db_test_private is defined and db_test_private.rc == 0) or (db_test_public is defined and db_test_public.rc == 0) }}"
+  when: psql_check.rc == 0
+
+- name: Display database connectivity result
+  debug:
+    msg: |
+      Database connection test:
+      Private host ({{ db_host }}): {{ 'SUCCESS' if (db_test_private is defined and db_test_private.rc is defined and db_test_private.rc == 0) else 'FAILED' }}
+      {% if db_test_public is defined and db_test_public.rc is defined %}
+      Public host ({{ db_host | replace('private-', '') }}): {{ 'SUCCESS' if db_test_public.rc == 0 else 'FAILED' }}
+      {% endif %}
+      
+      Using host: {{ actual_db_host | default('N/A') }}
+      
+      {% if db_test_private is defined and db_test_private.rc is defined and db_test_private.rc != 0 and (db_test_public is not defined or db_test_public.rc is not defined or db_test_public.rc != 0) %}
+      ⚠️  DATABASE CONNECTIVITY WARNING ⚠️
+      Cannot connect to database from droplet during setup.
+      
+      This is OK! MLflow will connect using the private VPC network when the service starts.
+      The database firewall is configured in Terraform to allow the droplet access.
+      
+      Skipping optional database permissions setup (MLflow will auto-create tables).
+      {% endif %}
+
+- name: Set up database permissions
+  shell: |
+    PGPASSWORD="{{ db_admin_password }}" psql -h {{ actual_db_host }} -p {{ db_port }} -U {{ db_admin_user }} -d {{ db_name }} << 'EOF'
+    -- Grant all privileges on schema public to mlflow user
+    GRANT ALL ON SCHEMA public TO {{ db_user }};
+    GRANT ALL PRIVILEGES ON ALL TABLES IN SCHEMA public TO {{ db_user }};
+    GRANT ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA public TO {{ db_user }};
+    GRANT ALL PRIVILEGES ON ALL FUNCTIONS IN SCHEMA public TO {{ db_user }};
+    
+    -- Grant default privileges for future objects
+    ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON TABLES TO {{ db_user }};
+    ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON SEQUENCES TO {{ db_user }};
+    ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON FUNCTIONS TO {{ db_user }};
+    EOF
+  environment:
+    PGPASSWORD: "{{ db_admin_password }}"
+  register: db_setup
+  changed_when: db_setup.rc == 0
+  when: actual_db_host is defined and db_connection_works | default(false) | bool
+
+- name: Create systemd service for MLflow tracking server
+  template:
+    src: mlflow-tracking.service.j2
+    dest: /etc/systemd/system/mlflow-tracking.service
+    mode: '0644'
+  notify: restart mlflow-tracking
+
+- name: Create systemd service for MLflow model serving
+  template:
+    src: mlflow-serving.service.j2
+    dest: /etc/systemd/system/mlflow-serving.service
+    mode: '0644'
+  notify: restart mlflow-serving
+
+- name: Create model serving directory
+  file:
+    path: "{{ mlflow_home }}/models"
+    state: directory
+    mode: '0755'
+
+- name: Create serving configuration script
+  template:
+    src: deploy_model.sh.j2
+    dest: "{{ mlflow_home }}/deploy_model.sh"
+    mode: '0755'
+
+- name: Test database connectivity
+  shell: |
+    PGPASSWORD="{{ db_password }}" psql -h {{ db_host }} -p {{ db_port }} -U {{ db_user }} -d {{ db_name }} -c '\l' || true
+  environment:
+    PGPASSWORD: "{{ db_password }}"
+  register: db_test
+  changed_when: false
+  ignore_errors: true
+
+- name: Display database test result
+  debug:
+    var: db_test.stdout_lines
+
+- name: Enable and start MLflow tracking service
+  systemd:
+    name: mlflow-tracking
+    enabled: yes
+    state: started
+    daemon_reload: yes
+
+- name: Enable MLflow serving service (started manually when model is deployed)
+  systemd:
+    name: mlflow-serving
+    enabled: yes
+    daemon_reload: yes
+
+- name: Check MLflow tracking service status
+  systemd:
+    name: mlflow-tracking
+  register: mlflow_tracking_status
+
+- name: Display MLflow tracking service status
+  debug:
+    var: mlflow_tracking_status
+
+- name: Get MLflow tracking service logs
+  command: journalctl -u mlflow-tracking -n 100 --no-pager -o cat
+  register: mlflow_logs
+  changed_when: false
+
+- name: Display MLflow tracking logs
+  debug:
+    var: mlflow_logs.stdout_lines
+
+- name: Get recent MLflow tracking errors
+  shell: journalctl -u mlflow-tracking --since "5 minutes ago" --no-pager | tail -100
+  register: mlflow_recent_logs
+  changed_when: false
+  ignore_errors: true
+
+- name: Display recent MLflow errors
+  debug:
+    var: mlflow_recent_logs.stdout_lines
+
+- name: Wait for MLflow tracking server to be ready
+  wait_for:
+    port: "{{ mlflow_tracking_port }}"
+    delay: 5
+    timeout: 60
+  ignore_errors: true
+  register: wait_result
+
+- name: Show wait result
+  debug:
+    var: wait_result

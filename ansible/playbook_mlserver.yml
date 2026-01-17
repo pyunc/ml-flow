@@ -1,0 +1,53 @@
+---
+- name: Deploy MLServer for Model Serving
+  hosts: mlserver_serving
+  become: yes
+  
+  vars:
+    mlserver_home: /opt/mlserver
+    mlserver_venv: "{{ mlserver_home }}/venv"
+    mlserver_http_port: 8080
+    mlserver_grpc_port: 8081
+    
+  roles:
+    - mlserver
+
+  post_tasks:
+    - name: Wait for MLServer to be ready
+      uri:
+        url: "http://localhost:{{ mlserver_http_port }}/v2/health/ready"
+        status_code: 200
+      register: result
+      until: result.status == 200
+      retries: 30
+      delay: 2
+      ignore_errors: yes
+
+    - name: Display deployment summary
+      debug:
+        msg: |
+          ================================================
+          MLServer Deployment Complete!
+          ================================================
+          
+          Server IP: {{ ansible_host }}
+          
+          Endpoints:
+            - V2 API:     http://{{ ansible_host }}/v2/models
+            - Health:     http://{{ ansible_host }}/health
+            - Metrics:    http://{{ ansible_host }}/metrics
+          
+          Authentication:
+            Username: {{ mlflow_user }}
+            Password: {{ mlflow_password }}
+          
+          Deploy a model:
+            ssh root@{{ ansible_host }} '{{ mlserver_home }}/deploy_model.sh models:/MODEL_NAME/production MODEL_NAME'
+          
+          List models:
+            ssh root@{{ ansible_host }} '{{ mlserver_home }}/list_models.sh'
+          
+          Check logs:
+            ssh root@{{ ansible_host }} 'tail -f {{ mlserver_home }}/logs/mlserver.log'
+          
+          ================================================

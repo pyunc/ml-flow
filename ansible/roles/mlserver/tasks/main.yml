@@ -1,0 +1,145 @@
+---
+# MLServer Installation and Configuration Tasks
+
+- name: Update apt cache
+  apt:
+    update_cache: yes
+    cache_valid_time: 3600
+
+- name: Install system dependencies
+  apt:
+    name:
+      - python3
+      - python3-pip
+      - python3-venv
+      - nginx
+      - htop
+      - curl
+      - git
+    state: present
+
+- name: Create MLServer directory
+  file:
+    path: "{{ mlserver_home }}"
+    state: directory
+    mode: '0755'
+
+- name: Create Python virtual environment for MLServer
+  command: python3 -m venv {{ mlserver_venv }}
+  args:
+    creates: "{{ mlserver_venv }}/bin/activate"
+
+- name: Upgrade pip in virtual environment
+  pip:
+    name: pip
+    state: latest
+    virtualenv: "{{ mlserver_venv }}"
+
+- name: Install MLServer and MLflow runtime
+  pip:
+    name:
+      - mlserver>=1.5.0
+      - mlserver-mlflow>=1.5.0
+      - mlflow>=2.9.0
+      - boto3
+      - scikit-learn
+      - pandas
+      - numpy
+    virtualenv: "{{ mlserver_venv }}"
+
+- name: Create MLServer config directory
+  file:
+    path: "{{ mlserver_home }}/config"
+    state: directory
+    mode: '0755'
+
+- name: Create MLServer models directory
+  file:
+    path: "{{ mlserver_home }}/models"
+    state: directory
+    mode: '0755'
+
+- name: Create MLServer logs directory
+  file:
+    path: "{{ mlserver_home }}/logs"
+    state: directory
+    mode: '0755'
+
+- name: Create environment file for MLServer
+  template:
+    src: mlserver.env.j2
+    dest: "{{ mlserver_home }}/config/mlserver.env"
+    mode: '0600'
+  notify: restart mlserver
+
+- name: Create MLServer settings file
+  template:
+    src: settings.json.j2
+    dest: "{{ mlserver_home }}/config/settings.json"
+    mode: '0644'
+  notify: restart mlserver
+
+- name: Create model deployment script
+  template:
+    src: deploy_model.sh.j2
+    dest: "{{ mlserver_home }}/deploy_model.sh"
+    mode: '0755'
+
+- name: Create model list script
+  template:
+    src: list_models.sh.j2
+    dest: "{{ mlserver_home }}/list_models.sh"
+    mode: '0755'
+
+- name: Create MLServer systemd service
+  template:
+    src: mlserver.service.j2
+    dest: /etc/systemd/system/mlserver.service
+    mode: '0644'
+  notify:
+    - reload systemd
+    - restart mlserver
+
+- name: Enable and start MLServer service
+  systemd:
+    name: mlserver
+    enabled: yes
+    state: started
+    daemon_reload: yes
+
+- name: Install apache2-utils for htpasswd
+  apt:
+    name: apache2-utils
+    state: present
+
+- name: Create htpasswd file for basic auth
+  shell: |
+    htpasswd -cb /etc/nginx/.htpasswd {{ mlflow_user }} {{ mlflow_password }}
+  args:
+    creates: /etc/nginx/.htpasswd
+
+- name: Configure Nginx for MLServer
+  template:
+    src: mlserver-nginx.conf.j2
+    dest: /etc/nginx/sites-available/mlserver
+    mode: '0644'
+  notify: restart nginx
+
+- name: Enable Nginx site
+  file:
+    src: /etc/nginx/sites-available/mlserver
+    dest: /etc/nginx/sites-enabled/mlserver
+    state: link
+  notify: restart nginx
+
+- name: Remove default Nginx site
+  file:
+    path: /etc/nginx/sites-enabled/default
+    state: absent
+  notify: restart nginx
+
+- name: Ensure Nginx is running
+  systemd:
+    name: nginx
+    state: started
+    enabled: yes

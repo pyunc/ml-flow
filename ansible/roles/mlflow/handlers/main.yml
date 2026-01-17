@@ -1,0 +1,10 @@
+---
+- name: restart mlflow-tracking
+  systemd:
+    name: mlflow-tracking
+    state: restarted
+
+- name: restart mlflow-serving
+  systemd:
+    name: mlflow-serving
+    state: restarted

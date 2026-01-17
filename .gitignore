@@ -1,0 +1,31 @@
+# Python-generated files
+__pycache__/
+*.py[oc]
+build/
+dist/
+wheels/
+*.egg-info
+
+# Virtual environments
+.venv
+
+# Environment variables and secrets
+.env
+.env.local
+*.env.backup
+*.env.production
+secrets/
+
+# Sensitive data files
+*.key
+*.pem
+*.p12
+credentials.json
+
+# MLflow and temporary files
+mlruns/
+mlartifacts/
+*.db
+*.csv
+batch_*.csv
+

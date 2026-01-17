@@ -1,0 +1,52 @@
+server {
+    listen 80;
+    server_name _;
+
+    # Increase buffer sizes for ML payloads
+    client_max_body_size 100M;
+    client_body_buffer_size 10M;
+
+    # Health check endpoint (no auth)
+    location /health {
+        access_log off;
+        return 200 "healthy\n";
+        add_header Content-Type text/plain;
+    }
+
+    # Metrics endpoint (no auth, but could add IP restrictions)
+    location /metrics {
+        proxy_pass http://127.0.0.1:8082/metrics;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    }
+
+    # V2 Inference Protocol endpoints (with auth)
+    location /v2/ {
+        # Basic authentication
+        auth_basic "MLServer Inference API";
+        auth_basic_user_file /etc/nginx/.htpasswd;
+
+        # Proxy to MLServer
+        proxy_pass http://127.0.0.1:{{ mlserver_http_port }}/v2/;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+
+        # Timeouts for long-running inference
+        proxy_connect_timeout 300s;
+        proxy_send_timeout 300s;
+        proxy_read_timeout 300s;
+    }
+
+    # Root endpoint - show info
+    location = / {
+        default_type text/plain;
+        return 200 "MLServer Inference API\n\nEndpoints:\n  GET  /v2/models - List models\n  POST /v2/models/{model}/infer - Run inference\n  GET  /v2/models/{model}/ready - Check model ready\n  GET  /health - Health check\n  GET  /metrics - Prometheus metrics\n";
+    }
+
+    # Access and error logs
+    access_log /var/log/nginx/mlserver-access.log;
+    error_log /var/log/nginx/mlserver-error.log;
+}

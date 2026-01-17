@@ -1,0 +1,26 @@
+[Unit]
+Description=MLServer - Production ML Inference Server
+After=network.target
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory={{ mlserver_home }}
+EnvironmentFile={{ mlserver_home }}/config/mlserver.env
+Environment="PATH={{ mlserver_venv }}/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+
+# Start MLServer with settings file
+ExecStart={{ mlserver_venv }}/bin/mlserver start {{ mlserver_home }}/config
+
+# Restart configuration
+Restart=always
+RestartSec=10
+StartLimitInterval=200
+StartLimitBurst=5
+
+# Logging
+StandardOutput=append:{{ mlserver_home }}/logs/mlserver.log
+StandardError=append:{{ mlserver_home }}/logs/mlserver-error.log
+
+[Install]
+WantedBy=multi-user.target

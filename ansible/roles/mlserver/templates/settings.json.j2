@@ -1,0 +1,11 @@
+{
+  "host": "0.0.0.0",
+  "http_port": {{ mlserver_http_port }},
+  "grpc_port": {{ mlserver_grpc_port }},
+  "metrics_port": 8082,
+  "debug": false,
+  "max_workers": 4,
+  "parallel_workers": 0,
+  "model_repository_root": "{{ mlserver_home }}/models",
+  "load_models_at_startup": true
+}

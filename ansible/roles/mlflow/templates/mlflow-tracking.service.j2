@@ -1,0 +1,25 @@
+[Unit]
+Description=MLflow Tracking Server
+After=network.target
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory={{ mlflow_home }}
+EnvironmentFile={{ mlflow_home }}/config/mlflow.env
+ExecStart={{ mlflow_venv }}/bin/mlflow server \
+    --backend-store-uri ${DATABASE_URI} \
+    --default-artifact-root ${ARTIFACT_ROOT} \
+    --host 0.0.0.0 \
+    --port {{ mlflow_tracking_port }} \
+    --serve-artifacts{% if domain_name != '' %} \
+    --allowed-hosts {{ domain_name }},{{ ansible_host }},{{ ansible_eth1.ipv4.address }}:{{ mlflow_tracking_port }},{{ ansible_eth1.ipv4.address }},127.0.0.1,localhost{% else %} \
+    --allowed-hosts {{ ansible_host }},{{ ansible_eth1.ipv4.address }}:{{ mlflow_tracking_port }},{{ ansible_eth1.ipv4.address }},127.0.0.1,localhost{% endif %}
+
+Restart=always
+RestartSec=10
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

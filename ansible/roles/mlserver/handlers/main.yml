@@ -1,0 +1,16 @@
+---
+# Handlers for MLServer role
+
+- name: reload systemd
+  systemd:
+    daemon_reload: yes
+
+- name: restart mlserver
+  systemd:
+    name: mlserver
+    state: restarted
+
+- name: restart nginx
+  systemd:
+    name: nginx
+    state: restarted
